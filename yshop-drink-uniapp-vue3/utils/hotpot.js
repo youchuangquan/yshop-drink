@@ -416,6 +416,8 @@ export function presentBill(bill) {
     payableFen: integerFen(bill.payableFen),
     status: typeof bill.status === 'string' ? bill.status : '',
     feesWaived: bill.feesWaived === true,
+    paid: bill.paid === true,
+    zeroPayReleased: bill.zeroPayReleased === true,
     pots,
     dishes,
   }
@@ -443,6 +445,40 @@ export function canSettle(bill) {
     return false
   }
   return checkoutBody(bill) != null
+}
+
+/**
+ * 已付账单不再出结账。应付为 0 且已释放仍出结账，那是另一轮的残留。
+ */
+export function showHotpotCheckout(bill) {
+  if (!canSettle(bill) || bill.paid === true) {
+    return false
+  }
+  return true
+}
+
+export function hotpotCheckoutKind(bill) {
+  if (!showHotpotCheckout(bill)) {
+    return 'none'
+  }
+  if (bill.payableFen > 0) {
+    return 'weixin'
+  }
+  return 'settle'
+}
+
+export function hotpotWeixinBody(shopId, signCode, from) {
+  if (!shopReady(shopId) || typeof signCode !== 'string' || !signCode.trim()) {
+    return null
+  }
+  if (from !== 'routine' && from !== 'h5' && from !== 'wechat') {
+    return null
+  }
+  return {
+    shopId,
+    signCode: signCode.trim(),
+    from,
+  }
 }
 
 export const BILL_CHECKOUT_GAP = '这份账单缺少整数 version 或应付金额。不能发起结账，也不会把账单标成已付。'

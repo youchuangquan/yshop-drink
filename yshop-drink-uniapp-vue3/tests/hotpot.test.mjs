@@ -17,6 +17,9 @@ import {
   menuRows,
   checkoutBody,
   canSettle,
+  showHotpotCheckout,
+  hotpotCheckoutKind,
+  hotpotWeixinBody,
   BILL_CHECKOUT_GAP,
   formatFen,
   presentSettlement,
@@ -288,7 +291,11 @@ test('the bill shows returned lines and settles with the returned version, not a
   assert.equal('ownerUid' in view, false)
   assert.equal('paidFen' in view, false)
   assert.equal('totalFen' in view, false)
+  assert.equal(view.paid, false)
+  assert.equal(view.zeroPayReleased, false)
   assert.equal(canSettle(view), true)
+  assert.equal(showHotpotCheckout(view), true)
+  assert.equal(hotpotCheckoutKind(view), 'weixin')
   assert.deepEqual(checkoutBody(view), { sessionId: 15, version: 2 })
   assert.equal('payableFen' in checkoutBody(view), false)
   assert.equal(canSettle({ sessionId: 15, version: 2 }), false)
@@ -308,7 +315,7 @@ test('an address shop id is read from the hash or the search', () => {
   assert.equal(shopIdFromAddress(null), '')
 })
 
-test('customer pages stay on the existing hotpot reads and do not list reservations or wire pay', () => {
+test('customer hotpot pages keep the existing reads and send a positive bill through session pay', () => {
   const api = source('api/hotpot.js')
   for (const forbidden of ['walk-in', 'session/open', '/seat', '我的预约', 'alipay', 'payUnify']) {
     assert.equal(api.includes(forbidden), false, forbidden)
@@ -319,6 +326,7 @@ test('customer pages stay on the existing hotpot reads and do not list reservati
   assert.match(api, /\/hotpot\/bill/)
   assert.match(api, /\/hotpot\/session\/dish/)
   assert.match(api, /\/hotpot\/session\/settle/)
+  assert.match(api, /\/hotpot\/session\/pay/)
   assert.equal(api.includes('/hotpot/session/open'), false)
   assert.equal(api.includes('/hotpot/walk-in'), false)
 
@@ -350,10 +358,14 @@ test('customer pages stay on the existing hotpot reads and do not list reservati
   assert.equal(onLoad.includes('hotpotDish'), false)
   assert.equal(onLoad.includes('placeDish'), false)
   assert.equal(bill.includes('alipay'), false)
-  assert.equal(bill.includes('weixin'), false)
   assert.equal(bill.includes('payUnify'), false)
   assert.equal(bill.includes('paid: true'), false)
   assert.equal(bill.includes('paid = true'), false)
+  assert.match(bill, /hotpotSessionPay/)
+  assert.match(bill, /refreshBill/)
+  assert.match(bill, /bill\.paid === true/)
+  assert.match(bill, /!bill\.value && !loading\.value/)
+  assert.match(bill, /hotpotWeixinReturn/)
   assert.equal(bill.includes('priceFen *'), false)
   assert.equal(bill.includes('reduce('), false)
   assert.match(bill, /payableFen/)

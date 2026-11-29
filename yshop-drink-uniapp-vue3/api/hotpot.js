@@ -27,3 +27,7 @@ export function hotpotBill(shopId, signCode) {
 export function hotpotSettle(data) {
   return api.post('/hotpot/session/settle', data, { login: true })
 }
+
+export function hotpotSessionPay(data) {
+  return api.post('/hotpot/session/pay', data, { login: true })
+}

@@ -56,11 +56,11 @@
 				</view>
 				<view class="font-size-sm text-color-assist hotpot-page__gap" v-if="bill.feesWaived">锅底费已免除。这不是已支付。</view>
 
-				<view class="font-size-sm text-color-assist hotpot-page__gap" v-if="!checkout">{{ BILL_CHECKOUT_GAP }}</view>
+				<view class="font-size-sm text-color-base hotpot-page__gap" v-if="bill.paid === true">已支付</view>
+				<view class="font-size-sm text-color-assist hotpot-page__gap" v-else-if="!checkout">{{ BILL_CHECKOUT_GAP }}</view>
 				<view v-else>
-					<button class="hotpot-page__action" type="primary" :disabled="checking" @tap="startCheckout">按当前账单结账</button>
+					<button class="hotpot-page__action" type="primary" :disabled="checking" @tap="startCheckout">{{ bill.payableFen > 0 ? '微信支付' : '按当前账单结账' }}</button>
 					<view class="font-size-sm text-color-assist hotpot-page__gap" v-if="settlement && settlementText(settlement)">{{ settlementText(settlement) }}</view>
-					<view class="font-size-sm text-color-base hotpot-page__gap" v-if="settlement && settlement.paid === true">已支付</view>
 					<view class="font-size-sm text-color-assist hotpot-page__gap" v-if="checkoutFailed && failureText">{{ failureText }}</view>
 					<view class="font-size-sm text-color-assist hotpot-page__gap" v-if="checkoutFailed">账单未支付。</view>
 				</view>
@@ -74,7 +74,9 @@ import { computed, getCurrentInstance, onMounted, onUnmounted, ref, watch } from
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { storeToRefs } from 'pinia'
 import { useMainStore } from '@/store/store'
-import { hotpotBill, hotpotSettle } from '@/api/hotpot'
+import { hotpotBill, hotpotSettle, hotpotSessionPay } from '@/api/hotpot'
+import { isWeixin } from '@/utils/util'
+import { preorderLaunch, weixinFrom } from '@/utils/weixin-pay'
 import {
   shopReady,
   shopIdFromAddress,
@@ -88,6 +90,8 @@ import {
   settleFailureText,
   sessionStatusText,
   formatFen,
+  hotpotCheckoutKind,
+  hotpotWeixinBody,
 } from '@/utils/hotpot'
 
 const main = useMainStore()
@@ -163,10 +167,115 @@ const loadBill = async () => {
   }
 }
 
+const currentWeixinFrom = () => {
+  let h5 = false
+  let insideWeixin = false
+  // #ifdef H5
+  h5 = true
+  insideWeixin = isWeixin()
+  // #endif
+  return weixinFrom({ h5, insideWeixin })
+}
+
+const refreshBill = async () => {
+  const code = (loadedCode.value || signCode.value).trim()
+  if (!isLogin.value || !shopReady(shopId.value) || !code || loading.value) {
+    return
+  }
+  loading.value = true
+  try {
+    const data = await hotpotBill(shopId.value, code)
+    if (signCode.value.trim() !== code) {
+      return
+    }
+    const view = presentBill(data)
+    if (!view) {
+      return
+    }
+    loadedCode.value = code
+    bill.value = view
+    loadState.value = 'ready'
+    if (view.paid === true) {
+      checkoutFailed.value = false
+      failureText.value = ''
+      settlement.value = null
+    }
+  } catch (error) {
+    // 保留屏幕上已有账单。已付只来自这次读取。
+  } finally {
+    loading.value = false
+  }
+}
+
+const waitForWeixinSheet = (params) => new Promise((resolve) => {
+  if (params && typeof uni !== 'undefined' && typeof uni.requestPayment === 'function') {
+    uni.requestPayment({
+      provider: 'wxpay',
+      timeStamp: params.timeStamp,
+      nonceStr: params.nonceStr,
+      package: params.package,
+      signType: params.signType || 'MD5',
+      paySign: params.paySign,
+      complete: () => resolve(),
+    })
+    return
+  }
+  resolve()
+})
+
+const startWeixinPay = async (current) => {
+  const payBody = hotpotWeixinBody(shopId.value, loadedCode.value || signCode.value, currentWeixinFrom())
+  if (!payBody) {
+    checkoutFailed.value = true
+    failureText.value = '结账没有完成，账单未支付。'
+    return
+  }
+  let leaving = false
+  try {
+    const data = await hotpotSessionPay(payBody)
+    const launch = preorderLaunch(data)
+    if (!launch.launch || launch.paid !== false) {
+      checkoutFailed.value = true
+      failureText.value = '缺访问途径'
+      return
+    }
+    if (launch.mode === 'MWEB') {
+      uni.setStorageSync('hotpotWeixinReturn', '1')
+      // #ifdef H5
+      leaving = true
+      location.href = launch.url
+      return
+      // #endif
+    }
+    if (launch.mode === 'W-JSAPI' && typeof WeixinJSBridge !== 'undefined') {
+      await new Promise((resolve) => {
+        WeixinJSBridge.invoke('getBrandWCPayRequest', {
+          appId: data.data.appId,
+          timeStamp: data.data.timeStamp,
+          nonceStr: data.data.nonceStr,
+          package: data.data.package,
+          signType: data.data.signType || 'MD5',
+          paySign: data.data.paySign,
+        }, () => resolve())
+      })
+      return
+    }
+    await waitForWeixinSheet(launch.mode === 'JSAPI' ? data.data : null)
+  } catch (error) {
+    checkoutFailed.value = true
+    failureText.value = settleFailureText(error, current.payableFen)
+  } finally {
+    if (!leaving) {
+      uni.removeStorageSync('hotpotWeixinReturn')
+      await refreshBill()
+    }
+  }
+}
+
 const startCheckout = async () => {
   const current = bill.value
   const body = canSettle(current) ? checkoutBody(current) : null
-  if (!body || checking.value) {
+  if (!body || checking.value || current.paid === true) {
     return
   }
   checking.value = true
@@ -174,6 +283,10 @@ const startCheckout = async () => {
   failureText.value = ''
   settlement.value = null
   try {
+    if (hotpotCheckoutKind(current) === 'weixin') {
+      await startWeixinPay(current)
+      return
+    }
     const data = await hotpotSettle(body)
     const view = presentSettlement(data)
     if (!view) {
@@ -274,8 +387,16 @@ onLoad((option) => {
 })
 
 onShow(() => {
+  const returning = !!uni.getStorageSync('hotpotWeixinReturn')
+  if (returning && !bill.value) {
+    uni.removeStorageSync('hotpotWeixinReturn')
+  }
   if (isLogin.value && signCode.value.trim() && shopReady(shopId.value) && !bill.value && !loading.value) {
     loadBill()
+  }
+  if (returning && bill.value && !loading.value) {
+    uni.removeStorageSync('hotpotWeixinReturn')
+    refreshBill()
   }
 })
 </script>
