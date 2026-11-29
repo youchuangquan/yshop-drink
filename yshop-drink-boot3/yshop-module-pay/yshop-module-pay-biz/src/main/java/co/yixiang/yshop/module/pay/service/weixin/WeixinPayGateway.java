@@ -2,38 +2,28 @@ package co.yixiang.yshop.module.pay.service.weixin;
 
 import co.yixiang.yshop.framework.common.order.WeixinCheckout;
 import co.yixiang.yshop.framework.common.order.WeixinPayGate;
-import co.yixiang.yshop.framework.tenant.core.aop.TenantIgnore;
-import co.yixiang.yshop.module.pay.weixin.WeixinNotifyAcceptor;
 import co.yixiang.yshop.module.pay.weixin.WeixinPayerIdentity;
-import co.yixiang.yshop.module.pay.weixin.WeixinSettlement;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 一个微信网关。预下单和通知都走这里。
+ * 微信预下单。通知入账在 {@link WeixinNotifyService}，不经过这个 bean。
+ * 这样 egzosn 创建 PayServiceManager 时不用再绕回预下单。
  */
 @Service
-public class WeixinPayGateway implements WeixinNotifyAcceptor {
+public class WeixinPayGateway {
 
     private final WeixinCheckout checkout;
     private final WeixinPayerIdentity identity;
     private final AtomicLong sequence = new AtomicLong();
 
     public WeixinPayGateway(WeixinMerchantPresence presence, PaymentIntentStore intents, EgzosnWeixinPreorder client,
-                            List<WeixinSettlement> settlements, WeixinPayerIdentity identity) {
+                            WeixinPayerIdentity identity) {
         this.identity = identity;
         this.checkout = new WeixinCheckout(presence, intents, client,
-                (targetType, targetId, amountFen, notifyKey) -> {
-                    for (WeixinSettlement settlement : settlements) {
-                        if (settlement.supports(targetType)) {
-                            return settlement.reconcile(targetId, amountFen, notifyKey);
-                        }
-                    }
-                    return false;
-                }, this::nextOutTradeNo);
+                (targetType, targetId, amountFen, notifyKey) -> false, this::nextOutTradeNo);
     }
 
     public Map<String, Object> preorder(long uid, long shopId, String targetType, String targetId, int amountFen,
@@ -45,14 +35,6 @@ public class WeixinPayGateway implements WeixinNotifyAcceptor {
         }
         return checkout.preorder(new WeixinCheckout.Request(uid, shopId, targetType, targetId, amountFen, from,
                 subject, openid));
-    }
-
-    @Override
-    @TenantIgnore
-    public boolean accept(String callbackDetailsId, boolean signatureValid, boolean resultSuccess, String outTradeNo,
-                          String transactionId, int amountFen) {
-        return checkout.accept(callbackDetailsId, new WeixinCheckout.Notice(signatureValid, resultSuccess, outTradeNo,
-                transactionId, amountFen));
     }
 
     private String nextOutTradeNo() {
