@@ -23,7 +23,8 @@ import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionU
 /**
  * 火锅预约、入座、开台和结账。
  * 预约占的是时段容量，不是桌号。迟到自动取消保持关闭，不编停留时长。
- * 锅底价格只来自本店已有配置，菜品价格只来自本店在售商品。没有接通的收款渠道不能把账单标成已付。
+ * 锅底价格只来自本店已有配置，菜品价格只来自本店在售商品。
+ * 微信接通后，只有同一网关对账成功才能把账单标成已付并释放桌台。支付宝、余额、现金仍不能给火锅账单入账。
  * 顾客看桌或扫码不占桌。顾客占桌只发生在第一道菜下单时。店员可以把预约安排到空桌并开出台次。
  * 时段起止只给店员看是否已过点，这里不比较时钟，也不因此取消预约或释放容量。
  * 上菜和未上桌退菜只改菜品行上的份数，不改原始 quantity。请求键只记住这一次尝试，不另记一份数量。
@@ -34,6 +35,9 @@ public final class HotpotFlow {
 
     public static final String DISPOSITION_ZERO_PAY = "ZERO_PAY";
     public static final String DISPOSITION_UNCONNECTED = "UNCONNECTED";
+    public static final String DISPOSITION_APPLIED = "APPLIED";
+    public static final String DISPOSITION_REPLAY = "REPLAY";
+    public static final String DISPOSITION_AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
     private static final String ACTION_SERVE = "SERVE";
     private static final String ACTION_REFUND = "REFUND";
     private static final int REQUEST_MARK_MAX = 128;
@@ -841,18 +845,38 @@ public final class HotpotFlow {
     }
 
     /**
-     * 服务端渠道完成。这一轮微信、支付宝、余额、现金都未接到火锅账单上，不能把账单标成已付。
-     * 没有给顾客或店员的“已付金额”入口。
+     * 服务端渠道完成。没有给顾客或店员的“已付金额”入口。
+     * 只有微信网关已经接通、通知键有效、并且金额仍等于这一台应付时，才标已付并释放桌台。
+     * 金额对不上、渠道未接通、或应付为 0，都不标已付、不释放。应付为 0 的释放仍走结账，不走这里。
      */
     public static Settlement completeFromTrustedChannel(Board board, long sessionId, String payType, String notifyKey) {
+        return completeFromTrustedChannel(board, sessionId, payType, notifyKey, null);
+    }
+
+    public static Settlement completeFromTrustedChannel(Board board, long sessionId, String payType, String notifyKey,
+                                                       Integer amountFen) {
         OrderRequestKeys.requireNotify(notifyKey);
         Session session = board.sessions.get(sessionId);
         if (session == null) {
             throw exception(NOT_FOUND);
         }
-        // 订单模块里余额和现金可以入账。火锅账单这一轮没有接通任何渠道，包括这两种。
-        PayChannels.settles(payType);
-        return new Settlement(session, false, false, DISPOSITION_UNCONNECTED);
+        if (!"weixin".equals(payType) || !PayChannels.settles(payType)) {
+            return new Settlement(session, false, false, DISPOSITION_UNCONNECTED);
+        }
+        if (session.paid && session.status == SessionStatus.RELEASED && amountFen != null
+                && amountFen == session.payableFen) {
+            return new Settlement(session, false, false, DISPOSITION_REPLAY);
+        }
+        if (session.status != SessionStatus.OPEN || session.payableFen <= 0 || amountFen == null
+                || amountFen != session.payableFen) {
+            return new Settlement(session, false, false, DISPOSITION_AMOUNT_MISMATCH);
+        }
+        releasePinned(board, session);
+        session.paid = true;
+        session.zeroPayReleased = false;
+        session.dirty = session.persisted;
+        touch(board);
+        return new Settlement(session, true, false, DISPOSITION_APPLIED);
     }
 
     public static List<Slot> slotsOf(Board board, long shopId) {

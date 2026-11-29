@@ -234,9 +234,18 @@ import  debounce  from '@/uni_modules/uv-ui-tools/libs/function/debounce'
 import {
   orderSubmit,
   orderQuote,
+  orderDetail,
   payUnify,
   getWechatConfig
 } from '@/api/order'
+import {
+  alipayAttempt,
+  orderWeixinBody,
+  paymentCallbackResult,
+  preorderLaunch,
+  weixinFrom,
+  ORDER_UNPAID,
+} from '@/utils/weixin-pay'
 import { createRequestKey } from '@/utils/request-key'
 import { createInFlightGuard } from '@/utils/in-flight-guard'
 import { malatangKey } from '@/utils/shopSession'
@@ -337,7 +346,47 @@ onShow(() => {
 	let paytype = uni.getStorageSync('paytype');
 	payType.value = paytype ? paytype : 'weixin';
 	refreshQuote()
+	const pendingOrder = uni.getStorageSync('weixinPayOrder')
+	if (pendingOrder) {
+		confirmWeixinPaid(pendingOrder)
+	}
 })
+const currentWeixinFrom = () => {
+	let h5 = false
+	let insideWeixin = false
+	// #ifdef H5
+	h5 = true
+	insideWeixin = isWeixin()
+	// #endif
+	return weixinFrom({ h5, insideWeixin })
+}
+let confirmingPay = false
+const confirmWeixinPaid = async (orderId) => {
+	if (confirmingPay || !orderId || !store.value || !store.value.id) {
+		return
+	}
+	confirmingPay = true
+	uni.removeStorageSync('weixinPayOrder')
+	let detail = null
+	try {
+		detail = await orderDetail(orderId, store.value.id)
+	} catch (error) {
+		detail = null
+	} finally {
+		confirmingPay = false
+	}
+	if (!paymentCallbackResult(true, detail).paid) {
+		if (uToast.value) {
+			uToast.value.show({ message: ORDER_UNPAID, type: 'default' })
+		}
+		return
+	}
+	uni.removeStorageSync('cart')
+	if (store.value.id) {
+		uni.removeStorageSync('cart:' + store.value.id)
+	}
+	uni.switchTab({ url: '/pages/order/order' })
+}
 const refreshQuote = async () => {
 	quote.value = null
 	cart.value = store.value && store.value.id ? (uni.getStorageSync('cart:' + store.value.id) || []) : []
@@ -663,96 +712,69 @@ const balancePay = async(order) => {
 	});
 }
 const weixinPay = async(order) => {
-	let from = 'routine'
-	// #ifdef H5
-	from = 'h5'
-	if(isWeixin()){
-		from = 'wechat'
+	const body = orderWeixinBody(order.orderId, store.value.id, currentWeixinFrom())
+	if (!body) {
+		uni.hideLoading()
+		return
 	}
-	
-	// #endif
-	//let that = this;
-	let data = await payUnify({
-		uni: order.orderId,
-		from: from,
-		paytype: 'weixin',
-		shopId: store.value.id
-	});
-	console.log('param2:',data)
-	if (!data) {
-		uni.hideLoading();
-		return;
+	let data = null
+	try {
+		data = await payUnify(body)
+	} catch (error) {
+		uni.hideLoading()
+		return
 	}
-	if (data.trade_type == 'MWEB') {
+	const launch = preorderLaunch(data)
+	if (!data || !launch.launch || launch.paid !== false) {
+		uni.hideLoading()
+		if (uToast.value) {
+			uToast.value.show({ message: '缺访问途径', type: 'error' })
+		}
+		return
+	}
+	uni.setStorageSync('weixinPayOrder', order.orderId)
+	if (launch.mode === 'MWEB') {
 		// #ifdef H5
-		// 微信外的H5
-		console.log('data:',data)
-		location.href = data.data;
+		location.href = launch.url
 		// #endif
-		console.log('data1:',data)
-	} else if (data.trade_type == 'JSAPI') {
-		console.log('param:',data)
-
-		// #ifdef MP-WEIXIN
+		uni.hideLoading()
+		return
+	}
+	const done = () => {
+		uni.hideLoading()
+		confirmWeixinPaid(order.orderId)
+	}
+	if (launch.mode === 'W-JSAPI' && typeof WeixinJSBridge !== 'undefined') {
+		WeixinJSBridge.invoke('getBrandWCPayRequest', {
+			appId: data.data.appId,
+			timeStamp: data.data.timeStamp,
+			nonceStr: data.data.nonceStr,
+			package: data.data.package,
+			signType: data.data.signType || 'MD5',
+			paySign: data.data.paySign,
+		}, done)
+		return
+	}
+	if (launch.mode === 'JSAPI' && typeof uni.requestPayment === 'function') {
 		uni.requestPayment({
 			provider: 'wxpay',
 			timeStamp: data.data.timeStamp,
 			nonceStr: data.data.nonceStr,
 			package: data.data.package,
-			signType: 'MD5',
+			signType: data.data.signType || 'MD5',
 			paySign: data.data.paySign,
-			success: function(res) {
-
-				uni.removeStorageSync('cart');
-	if (store.value.id) { uni.removeStorageSync('cart:' + store.value.id) }
-				uni.switchTab({
-					url: '/pages/order/order'
-				});
-			},
-			fail: function(err) {
-				console.log('fail:' + JSON.stringify(err));
-			}
-		});
-		// #endif
-	} else if (data.trade_type == 'W-JSAPI'){
-		//公众号支付
-	
-		
-	}else if (data.trade_type == 'APP') {
-
-	}
-}
-const aliPay = async(order) => {
-
-	// #ifdef H5
-	//let that = this;
-	if(isWeixin()){
-		uni.showToast({
-			title: '请普通浏览器打开进行支付宝支付~',
-			icon: 'none'
+			complete: done,
 		})
 		return
 	}
-	let data = await payUnify({
-		uni: order.orderId,
-		from: 'h5',
-		paytype: 'alipay',
-		shopId: store.value.id
-	});
-
-	console.log('data:',data.data)
-  // 支付宝支付，这里只要提交表单
-	let form = data.data
-	const div = document.createElement('formdiv');
-	div.innerHTML = form;
-	document.body.appendChild(div);      
-	//document.forms[0].setAttribute('target', ' self');
-	document.forms[0].submit();
-	//div.remove();
-
-// #endif
-
-
+	done()
+}
+const aliPay = async() => {
+	const closed = alipayAttempt()
+	uni.hideLoading()
+	if (uToast.value) {
+		uToast.value.show({ message: closed.message, type: 'error' })
+	}
 }
 
 

@@ -11,6 +11,7 @@ package co.yixiang.yshop.module.order.controller.app.order;
 import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.StrUtil;
 import co.yixiang.yshop.framework.common.enums.OrderInfoEnum;
+import co.yixiang.yshop.framework.common.order.WeixinPayGate;
 import co.yixiang.yshop.framework.common.pojo.CommonResult;
 import co.yixiang.yshop.framework.security.core.annotations.PreAuthenticated;
 import co.yixiang.yshop.module.member.controller.app.user.vo.AppUserOrderCountVo;
@@ -114,7 +115,14 @@ public class AppOrderController {
      */
     @RequestMapping(value = "/notify/payBack{detailsId}.json")
     public String payBack(HttpServletRequest request, @PathVariable String detailsId)  {
-        return manager.payBack(detailsId, new HttpRequestNoticeNewParams(request));
+        WeixinPayGate.bindCallback(detailsId);
+        try {
+            return manager.payBack(detailsId, new HttpRequestNoticeNewParams(request));
+        } catch (RuntimeException ex) {
+            return "<xml><return_code>FAIL</return_code><return_msg>失败</return_msg></xml>";
+        } finally {
+            WeixinPayGate.clearCallback();
+        }
     }
 
 

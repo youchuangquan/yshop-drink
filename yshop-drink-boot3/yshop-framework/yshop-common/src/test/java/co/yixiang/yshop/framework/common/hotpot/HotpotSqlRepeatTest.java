@@ -16,9 +16,21 @@ class HotpotSqlRepeatTest {
         String pageGap = text("hotpot-page-gap-v1.sql");
         String serveRefund = text("hotpot-serve-refund-v1.sql");
         String tenantSlot = text("order-request-tenant-slot-v1.sql");
+        String paid = text("hotpot-session-paid-v1.sql");
+        String intent = text("weixin-payment-intent-v1.sql");
 
         assertRepeatable(pageGap);
         assertRepeatable(serveRefund);
+        assertRepeatable(paid);
+        assertTrue(paid.contains("yshop_hotpot_session"));
+        assertTrue(paid.contains("`paid`"));
+        assertTrue(paid.contains("DEFAULT ''0''"));
+        assertFalse(paid.toLowerCase().contains("companion"));
+        assertTrue(intent.contains("CREATE TABLE IF NOT EXISTS `yshop_payment_intent`"));
+        assertTrue(intent.contains("uk_payment_intent_out_trade_no"));
+        assertTrue(intent.contains("`out_trade_no`"));
+        assertFalse(intent.toLowerCase().contains("key_private"));
+        assertFalse(intent.toLowerCase().contains("mch_key"));
         assertTrue(pageGap.contains("CREATE TABLE IF NOT EXISTS `yshop_hotpot_session_dish`"));
         assertTrue(serveRefund.contains("chk_hotpot_dish_served_refunded"));
         assertTrue(serveRefund.contains("fees_waived"));

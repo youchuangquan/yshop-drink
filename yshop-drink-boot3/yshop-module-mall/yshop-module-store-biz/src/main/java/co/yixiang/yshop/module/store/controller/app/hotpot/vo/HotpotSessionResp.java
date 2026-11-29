@@ -5,7 +5,7 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * 开台结果。paid 只会被写成 false：这一轮没有接通的收款渠道。
+ * 开台结果。paid 为 true 只表示微信对账已经入账。应付为 0 的释放仍是 false。
  */
 @Data
 public class HotpotSessionResp {

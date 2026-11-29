@@ -1,6 +1,8 @@
 package co.yixiang.yshop.framework.common.hotpot;
 
 import co.yixiang.yshop.framework.common.exception.ServiceException;
+import co.yixiang.yshop.framework.common.order.WeixinPayGate;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -17,6 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HotpotFlowTest {
+
+    @AfterEach
+    void weixinGateStaysClosed() {
+        WeixinPayGate.clear();
+    }
 
     private static final long SHOP = 1L;
     private static final long OTHER_SHOP = 2L;
@@ -211,6 +218,84 @@ class HotpotFlowTest {
             assertEquals(HotpotFlow.SessionStatus.OPEN, session.status);
         }
         assertEquals(1, slot.occupied);
+    }
+
+    @Test
+    void weixinReconciliationMarksPaidAndReleasesOnlyWhenAmountMatches() {
+        HotpotFlow.Board board = board();
+        HotpotFlow.Slot slot = slot(board, SHOP, 1, "slot-wx-1");
+        HotpotFlow.Table table = table(board, SHOP, "W1", "table-wx-1");
+        HotpotFlow.Pot pot = HotpotFlow.addPotConfig(board, SHOP, "红锅", 8800, 7L, "pot-key-wx");
+        HotpotFlow.reserve(board, SHOP, slot.id, GUEST, "wx-key-001");
+        HotpotFlow.Session session = HotpotFlow.open(board, SHOP, slot.id, "W1", GUEST, false, "wx-key-001");
+        HotpotFlow.addPot(board, SHOP, session.id, pot.id, session.version, GUEST, false, "wx-pot-001");
+        assertEquals(8800, session.payableFen);
+        assertTrue(table.occupied);
+
+        HotpotFlow.Settlement blocked = HotpotFlow.completeFromTrustedChannel(
+                board, session.id, "weixin", "notice-weixin-8800", 8800);
+        assertEquals(HotpotFlow.DISPOSITION_UNCONNECTED, blocked.disposition);
+        assertFalse(session.paid);
+        assertEquals(HotpotFlow.SessionStatus.OPEN, session.status);
+        assertEquals(1, slot.occupied);
+        assertTrue(table.occupied);
+
+        WeixinPayGate.bind(true);
+        try {
+            HotpotFlow.Settlement mismatch = HotpotFlow.completeFromTrustedChannel(
+                    board, session.id, "weixin", "notice-weixin-mismatch", 100);
+            assertEquals(HotpotFlow.DISPOSITION_AMOUNT_MISMATCH, mismatch.disposition);
+            assertFalse(mismatch.paymentSuccess);
+            assertFalse(session.paid);
+            assertEquals(HotpotFlow.SessionStatus.OPEN, session.status);
+            assertTrue(table.occupied);
+
+            HotpotFlow.Settlement other = HotpotFlow.completeFromTrustedChannel(
+                    board, session.id, "alipay", "notice-alipay-8800", 8800);
+            assertEquals(HotpotFlow.DISPOSITION_UNCONNECTED, other.disposition);
+            assertFalse(session.paid);
+
+            HotpotFlow.Settlement applied = HotpotFlow.completeFromTrustedChannel(
+                    board, session.id, "weixin", "notice-weixin-8800", 8800);
+            assertEquals(HotpotFlow.DISPOSITION_APPLIED, applied.disposition);
+            assertTrue(applied.paymentSuccess);
+            assertFalse(applied.zeroPayReleased);
+            assertTrue(session.paid);
+            assertEquals(HotpotFlow.SessionStatus.RELEASED, session.status);
+            assertEquals(0, slot.occupied);
+            assertFalse(table.occupied);
+            assertNull(table.boundUid);
+
+            HotpotFlow.Settlement replay = HotpotFlow.completeFromTrustedChannel(
+                    board, session.id, "weixin", "notice-weixin-8800", 8800);
+            assertEquals(HotpotFlow.DISPOSITION_REPLAY, replay.disposition);
+            assertFalse(replay.paymentSuccess);
+            assertTrue(session.paid);
+            assertEquals(0, slot.occupied);
+        } finally {
+            WeixinPayGate.clear();
+        }
+    }
+
+    @Test
+    void zeroPayStaysUnpaidEvenWhenWeixinIsConnected() {
+        HotpotFlow.Board board = board();
+        HotpotFlow.Slot slot = slot(board, SHOP, 1, "slot-wx-zero");
+        HotpotFlow.Table table = table(board, SHOP, "W0", "table-wx-zero");
+        HotpotFlow.reserve(board, SHOP, slot.id, GUEST, "wx-zero-01");
+        HotpotFlow.Session session = HotpotFlow.open(board, SHOP, slot.id, "W0", GUEST, false, "wx-zero-01");
+        WeixinPayGate.bind(true);
+        try {
+            HotpotFlow.Settlement settlement = HotpotFlow.beginSettlement(board, GUEST, session.id, session.version, false);
+            assertEquals(HotpotFlow.DISPOSITION_ZERO_PAY, settlement.disposition);
+            assertTrue(settlement.zeroPayReleased);
+            assertFalse(settlement.paymentSuccess);
+            assertFalse(session.paid);
+            assertFalse(table.occupied);
+            assertEquals(0, slot.occupied);
+        } finally {
+            WeixinPayGate.clear();
+        }
     }
 
     @Test

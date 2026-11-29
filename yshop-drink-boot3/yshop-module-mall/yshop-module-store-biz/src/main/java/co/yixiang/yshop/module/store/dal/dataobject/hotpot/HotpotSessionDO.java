@@ -30,6 +30,9 @@ public class HotpotSessionDO extends BaseDO {
 
     private Integer payableFen;
 
+    /** 1 表示微信对账已入账。应付为 0 的释放保持 0。 */
+    private Integer paid;
+
     private Integer zeroPay;
 
     private Integer feesWaived;

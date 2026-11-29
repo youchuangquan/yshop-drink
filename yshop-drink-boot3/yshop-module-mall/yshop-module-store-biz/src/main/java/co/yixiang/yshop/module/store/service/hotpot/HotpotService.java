@@ -11,6 +11,7 @@ import co.yixiang.yshop.module.store.controller.app.hotpot.vo.HotpotSlotResp;
 import co.yixiang.yshop.module.store.controller.app.hotpot.vo.HotpotTableResp;
 
 import java.util.List;
+import java.util.Map;
 
 public interface HotpotService {
 
@@ -73,6 +74,11 @@ public interface HotpotService {
                              List<HotpotFlow.LineQty> items);
 
     HotpotSessionResp settle(long actorUid, long sessionId, int version, boolean staff, Long staffShop);
+
+    /**
+     * 顾客按桌码付款。应付为 0 时走原来的结账释放。应付大于 0 时只预下单，不标已付，不释放桌台。
+     */
+    Map<String, Object> paySession(long actorUid, long shopId, String signCode, String from);
 
     HotpotScanResp scan(long shopId, String signCode);
 

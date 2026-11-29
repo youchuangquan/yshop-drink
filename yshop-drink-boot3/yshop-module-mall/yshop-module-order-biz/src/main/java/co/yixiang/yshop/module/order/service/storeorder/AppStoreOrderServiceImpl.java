@@ -14,6 +14,7 @@ import co.yixiang.yshop.framework.common.order.OrderRequestGate;
 import co.yixiang.yshop.framework.common.order.OrderRequestTenant;
 import co.yixiang.yshop.framework.common.order.PayChannels;
 import co.yixiang.yshop.framework.common.order.PaymentReconciliation;
+import co.yixiang.yshop.framework.common.order.WeixinCheckout;
 import co.yixiang.yshop.framework.common.order.QueueTickets;
 import co.yixiang.yshop.framework.common.order.ShopOptionCatalog;
 import co.yixiang.yshop.framework.common.shop.ShopAccess;
@@ -56,6 +57,7 @@ import co.yixiang.yshop.module.order.enums.PayTypeEnum;
 import co.yixiang.yshop.module.order.service.storeorder.dto.StatusDto;
 import co.yixiang.yshop.module.order.service.storeordercartinfo.StoreOrderCartInfoService;
 import co.yixiang.yshop.module.order.service.storeorderstatus.StoreOrderStatusService;
+import co.yixiang.yshop.module.pay.service.weixin.WeixinPayGateway;
 import co.yixiang.yshop.module.product.dal.dataobject.storeproduct.StoreProductDO;
 import co.yixiang.yshop.module.product.dal.dataobject.storeproductattrvalue.StoreProductAttrValueDO;
 import co.yixiang.yshop.module.product.service.storeproduct.AppStoreProductService;
@@ -77,6 +79,7 @@ import org.redisson.api.RDelayedQueue;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -148,6 +151,9 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
     private PlatformTransactionManager transactionManager;
     @Resource
     private UnsetLatePaymentHold latePaymentHold;
+    @Lazy
+    @Resource
+    private WeixinPayGateway weixinPayGateway;
 
     private static final String LOCK_KEY = "cart:check:stock:lock";
     private static final String STOCK_LOCK_KEY = "cart:do:stock:lock";
@@ -627,7 +633,16 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
             map.put("status", "ok");
             return map;
         }
-        // 微信、支付宝以及其它未接通渠道不发起支付，也不把订单标成已付。
+        if (PayTypeEnum.WEIXIN == payType) {
+            if (orderInfo == null || orderInfo.getOrderId() == null || orderInfo.getPayPrice() == null) {
+                throw exception(ORDER_PAY_CHANNEL_CLOSED);
+            }
+            int fen = WeixinCheckout.yuanToFen(orderInfo.getPayPrice());
+            long orderShop = ShopAccess.requirePositiveShopId(orderInfo.getShopId());
+            return weixinPayGateway.preorder(uid, orderShop, WeixinCheckout.TARGET_ORDER, orderInfo.getOrderId(),
+                    fen, param.getFrom(), "商品购买");
+        }
+        // 支付宝以及其它未接通渠道不发起支付，也不把订单标成已付。
         throw exception(ORDER_PAY_CHANNEL_CLOSED);
     }
 
@@ -669,7 +684,7 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
 
     /**
      * 支付通知入账。同一通知键重放不会再次付款或完成。
-     * 微信、支付宝未接通，不会把订单标成已付。
+     * 微信只在网关接通且通知键来自渠道时入账。支付宝不入账。
      */
     @Override
     @TenantIgnore

@@ -4,8 +4,9 @@
 -- 锅底价格只来自 yshop_shop_pot。没有配置就不编默认价。
 -- 菜品价格只来自下单时的商品标价，写在 yshop_hotpot_session_dish。
 -- 时段起止只给店员看是否已过点。过点不取消预约，也不释放容量。
--- 这一轮没有接通微信、支付宝、余额或现金。账单没有“已付金额”列，不能把未接通的支付写成已付。
 -- 应付为 0 时释放的是开台时钉住的 slot_id。那一次不是支付成功。
+-- 已经执行过本文件、但开台还没有 paid 的库，再执行一次 hotpot-session-paid-v1.sql。
+-- paid 只在微信对账成功后写成 1。应付为 0 的释放仍是 0。
 -- 已经执行过本文件、但还没有 start_time 的库，再执行一次 hotpot-page-gap-v1.sql。
 -- 已经执行过本文件、但菜品行还没有 served_qty 的库，再执行一次 hotpot-serve-refund-v1.sql。
 
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS `yshop_hotpot_session` (
   `owner_uid` bigint NOT NULL DEFAULT '0' COMMENT '顾客。0 表示没有绑定顾客',
   `version` int NOT NULL COMMENT '结账版本',
   `payable_fen` int NOT NULL DEFAULT '0' COMMENT '应付，分。未退菜品按原价；免单后不再计锅底。只是缓存',
+  `paid` tinyint NOT NULL DEFAULT '0' COMMENT '1 表示微信对账已入账。应付为 0 的释放不是已付',
   `zero_pay` tinyint NOT NULL DEFAULT '0' COMMENT '1 表示应付为 0 已释放。不是支付成功',
   `fees_waived` tinyint NOT NULL DEFAULT '0' COMMENT '1 表示锅底费不再计入应付。不删除锅底行',
   `status` varchar(16) NOT NULL COMMENT 'OPEN 或 RELEASED',
