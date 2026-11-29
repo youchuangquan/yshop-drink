@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 import static co.yixiang.yshop.framework.common.exception.enums.GlobalErrorCodeConstants.UNAUTHORIZED;
 import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -115,6 +116,13 @@ public class AppHotpotController {
     @PreAuthenticated
     public CommonResult<HotpotSessionResp> settle(@Valid @RequestBody AppHotpotCommands.Settle req) {
         return success(hotpotService.settle(loginUser(), req.getSessionId(), req.getVersion(), false, null));
+    }
+
+    @PostMapping("/session/pay")
+    @Operation(summary = "微信预下单。应付为 0 时仍走结账释放")
+    @PreAuthenticated
+    public CommonResult<Map<String, Object>> sessionPay(@Valid @RequestBody AppHotpotCommands.SessionPay req) {
+        return success(hotpotService.paySession(loginUser(), req.getShopId(), req.getSignCode(), req.getFrom()));
     }
 
     @GetMapping("/scan")

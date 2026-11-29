@@ -111,6 +111,11 @@ class HotpotApiShapeTest {
         assertEquals("shopId", bill.getParameters()[0].getAnnotation(RequestParam.class).value());
         assertEquals("signCode", bill.getParameters()[1].getAnnotation(RequestParam.class).value());
 
+        Method sessionPay = AppHotpotController.class.getMethod("sessionPay", AppHotpotCommands.SessionPay.class);
+        assertNotNull(sessionPay.getAnnotation(PreAuthenticated.class));
+        assertEquals("/session/pay", sessionPay.getAnnotation(PostMapping.class).value()[0]);
+        assertEquals(List.of("shopId", "signCode", "from"), names(AppHotpotCommands.SessionPay.class));
+
         Method scan = AppHotpotController.class.getMethod("scan", Long.class, String.class);
         assertNull(scan.getAnnotation(PreAuthenticated.class));
 

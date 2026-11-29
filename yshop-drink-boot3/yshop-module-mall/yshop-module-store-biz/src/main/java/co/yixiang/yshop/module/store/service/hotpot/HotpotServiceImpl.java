@@ -2,7 +2,11 @@ package co.yixiang.yshop.module.store.service.hotpot;
 
 import co.yixiang.yshop.framework.common.hotpot.HotpotFlow;
 import co.yixiang.yshop.framework.common.order.OrderRequestGate;
+import co.yixiang.yshop.framework.common.order.WeixinCheckout;
 import co.yixiang.yshop.framework.common.shop.ShopAccess;
+import co.yixiang.yshop.framework.tenant.core.aop.TenantIgnore;
+import co.yixiang.yshop.module.pay.service.weixin.WeixinPayGateway;
+import co.yixiang.yshop.module.pay.weixin.WeixinSettlement;
 import co.yixiang.yshop.module.store.controller.app.hotpot.vo.HotpotBoundBillResp;
 import co.yixiang.yshop.module.store.controller.app.hotpot.vo.HotpotHoldResp;
 import co.yixiang.yshop.module.store.controller.app.hotpot.vo.HotpotStaffHoldResp;
@@ -30,6 +34,7 @@ import co.yixiang.yshop.module.store.dal.mysql.hotpot.HotpotSlotMapper;
 import co.yixiang.yshop.module.store.dal.mysql.hotpot.HotpotTableMapper;
 import co.yixiang.yshop.module.store.dal.mysql.hotpot.ShopPotMapper;
 import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,6 +44,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,7 +54,7 @@ import static co.yixiang.yshop.framework.common.exception.enums.GlobalErrorCodeC
 import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionUtil.exception;
 
 @Service
-public class HotpotServiceImpl implements HotpotService {
+public class HotpotServiceImpl implements HotpotService, WeixinSettlement {
 
     private static final DateTimeFormatter SLOT_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
 
@@ -72,6 +78,9 @@ public class HotpotServiceImpl implements HotpotService {
     private HotpotRequestMapper requestMapper;
     @Resource
     private PlatformTransactionManager transactionManager;
+    @Lazy
+    @Resource
+    private WeixinPayGateway weixinPayGateway;
 
     @Override
     public HotpotSlotResp createSlot(long shopId, long actorUid, int capacity, String startTime, String endTime,
@@ -398,6 +407,95 @@ public class HotpotServiceImpl implements HotpotService {
     }
 
     @Override
+    public Map<String, Object> paySession(long actorUid, long shopId, String signCode, String from) {
+        long shop = ShopAccess.requirePositiveShopId(shopId);
+        if (actorUid <= 0) {
+            throw exception(BAD_REQUEST);
+        }
+        Due due = transaction().execute(status -> preparePay(shop, actorUid, signCode));
+        if (due == null) {
+            throw exception(BAD_REQUEST);
+        }
+        if (due.settlement != null) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("paid", false);
+            map.put("zeroPayReleased", due.settlement.zeroPayReleased);
+            map.put("disposition", due.settlement.disposition);
+            return map;
+        }
+        return weixinPayGateway.preorder(actorUid, shop, WeixinCheckout.TARGET_HOTPOT, Long.toString(due.sessionId),
+                due.payableFen, from, "火锅结账");
+    }
+
+    @Override
+    public boolean supports(String targetType) {
+        return WeixinCheckout.TARGET_HOTPOT.equals(targetType);
+    }
+
+    @Override
+    @TenantIgnore
+    public boolean reconcile(String targetId, int amountFen, String notifyKey) {
+        long sessionId;
+        try {
+            sessionId = Long.parseLong(targetId);
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+        if (sessionId <= 0 || amountFen <= 0) {
+            return false;
+        }
+        Boolean applied = transaction().execute(status -> {
+            HotpotSessionDO row = sessionMapper.selectBySessionId(sessionId);
+            if (row == null || row.getShopId() == null) {
+                return false;
+            }
+            HotpotFlow.Board board = load(row.getShopId());
+            HotpotFlow.Settlement settlement = HotpotFlow.completeFromTrustedChannel(
+                    board, sessionId, "weixin", notifyKey, amountFen);
+            if (!HotpotFlow.DISPOSITION_APPLIED.equals(settlement.disposition)
+                    && !HotpotFlow.DISPOSITION_REPLAY.equals(settlement.disposition)) {
+                return false;
+            }
+            save(board);
+            return true;
+        });
+        return Boolean.TRUE.equals(applied);
+    }
+
+    private Due preparePay(long shopId, long actorUid, String signCode) {
+        HotpotFlow.Board board = load(shopId);
+        HotpotFlow.BoundBill bill = HotpotFlow.boundBill(board, shopId, signCode, actorUid);
+        HotpotFlow.Session session = board.sessions.get(bill.sessionId());
+        if (session == null) {
+            throw exception(NOT_FOUND);
+        }
+        if (session.paid) {
+            throw exception(BAD_REQUEST);
+        }
+        if (session.payableFen <= 0) {
+            HotpotFlow.Settlement settlement = HotpotFlow.beginSettlement(board, actorUid, session.id, session.version,
+                    false, null);
+            save(board);
+            Due due = new Due();
+            due.settlement = settlement;
+            return due;
+        }
+        if (session.status != HotpotFlow.SessionStatus.OPEN) {
+            throw exception(BAD_REQUEST);
+        }
+        Due due = new Due();
+        due.sessionId = session.id;
+        due.payableFen = session.payableFen;
+        return due;
+    }
+
+    private static final class Due {
+        private long sessionId;
+        private int payableFen;
+        private HotpotFlow.Settlement settlement;
+    }
+
+    @Override
     public HotpotScanResp scan(long shopId, String signCode) {
         long shop = ShopAccess.requirePositiveShopId(shopId);
         if (signCode == null || signCode.trim().isEmpty()) {
@@ -547,7 +645,7 @@ public class HotpotServiceImpl implements HotpotService {
                 session.ownerUid = row.getOwnerUid() == null ? 0L : row.getOwnerUid();
                 session.version = row.getVersion() == null ? 0 : row.getVersion();
                 session.payableFen = row.getPayableFen() == null ? 0 : row.getPayableFen();
-                session.paid = false;
+                session.paid = row.getPaid() != null && row.getPaid() == 1;
                 session.zeroPayReleased = row.getZeroPay() != null && row.getZeroPay() == 1;
                 session.feesWaived = row.getFeesWaived() != null && row.getFeesWaived() == 1;
                 session.status = HotpotFlow.SessionStatus.valueOf(row.getStatus());
@@ -746,6 +844,7 @@ public class HotpotServiceImpl implements HotpotService {
             row.setOwnerUid(session.ownerUid);
             row.setVersion(session.version);
             row.setPayableFen(session.payableFen);
+            row.setPaid(session.paid ? 1 : 0);
             row.setZeroPay(session.zeroPayReleased ? 1 : 0);
             row.setFeesWaived(session.feesWaived ? 1 : 0);
             row.setStatus(session.status.name());
@@ -785,7 +884,7 @@ public class HotpotServiceImpl implements HotpotService {
         for (HotpotFlow.Session session : board.sessions.values()) {
             if (session.persisted && session.dirty) {
                 if (sessionMapper.updateSession(session.id, session.shopId, session.tableId, session.holdId,
-                        session.version, session.payableFen, session.zeroPayReleased ? 1 : 0,
+                        session.version, session.payableFen, session.paid ? 1 : 0, session.zeroPayReleased ? 1 : 0,
                         session.feesWaived ? 1 : 0, session.status.name()) != 1) {
                     throw exception(BAD_REQUEST);
                 }
@@ -981,7 +1080,7 @@ public class HotpotServiceImpl implements HotpotService {
         resp.setVersion(session.version);
         resp.setPayableFen(session.payableFen);
         resp.setStatus(session.status.name());
-        resp.setPaid(false);
+        resp.setPaid(session.paid);
         resp.setZeroPayReleased(session.zeroPayReleased);
         resp.setFeesWaived(session.feesWaived);
         resp.setPaymentSuccess(paymentSuccess);

@@ -141,4 +141,18 @@ public final class AppHotpotCommands {
 
     }
 
+    @Data
+    public static class SessionPay {
+
+        @NotNull
+        private Long shopId;
+
+        @NotBlank
+        private String signCode;
+
+        /** 与订单支付相同的 from。应付为 0 时不使用。 */
+        private String from;
+
+    }
+
 }

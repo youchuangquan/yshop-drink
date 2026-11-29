@@ -22,6 +22,11 @@
             <artifactId>yshop-module-store-api</artifactId>
             <version>${revision}</version>
         </dependency>
+        <dependency>
+            <groupId>co.yixiang.boot</groupId>
+            <artifactId>yshop-module-pay-biz</artifactId>
+            <version>${revision}</version>
+        </dependency>
 
 
         <!-- 业务组件 -->
